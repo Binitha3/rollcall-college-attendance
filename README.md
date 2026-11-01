@@ -1,6 +1,6 @@
 # Rollcall
 
-Rollcall is a college attendance project with a student-facing attendance dashboard, teacher class tools, QR-based check-in, and a separate mobile app backed by Supabase.
+Rollcall is a college attendance project with a student-facing attendance dashboard, teacher class tools, QR-based check-in, and a separate mobile app backed by Supabase.  
 
 > **Prototype note:** The website is a browser demo. Its sample attendance and teacher workflows use browser-local data and do not sync with Supabase. The Supabase-backed service is used by the separate mobile app.
 
