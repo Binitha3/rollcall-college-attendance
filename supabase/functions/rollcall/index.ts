@@ -8,6 +8,8 @@ const corsHeaders = {
 };
 
 const encoder = new TextEncoder();
+const EXCUSE_BUCKET = "attendance-excuse-documents";
+const MAX_EXCUSE_DOCUMENT_BYTES = 5 * 1024 * 1024;
 const supabaseUrl = Deno.env.get("SUPABASE_URL");
 const anonKey = Deno.env.get("SUPABASE_ANON_KEY");
 const serviceRoleKey = Deno.env.get("SUPABASE_SERVICE_ROLE_KEY");
@@ -54,6 +56,32 @@ function equalBytes(left: Uint8Array, right: Uint8Array): boolean {
 function validUuid(value: unknown): value is string {
   return typeof value === "string"
     && /^[0-9a-f]{8}-[0-9a-f]{4}-[1-8][0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/iu.test(value);
+}
+
+function validDate(value: unknown): value is string {
+  if (typeof value !== "string" || !/^\d{4}-\d{2}-\d{2}$/u.test(value)) return false;
+  const parsed = new Date(`${value}T00:00:00Z`);
+  return !Number.isNaN(parsed.getTime()) && parsed.toISOString().slice(0, 10) === value;
+}
+
+function validExcuseDocumentPath(value: unknown, userId: string, requestId: string): value is string {
+  if (typeof value !== "string") return false;
+  const [folder, filename, ...extra] = value.split("/");
+  return extra.length === 0 && folder === userId
+    && new RegExp(`^${requestId}\\.(pdf|jpg|jpeg|png)$`, "iu").test(filename || "");
+}
+
+function validExcuseDocumentBytes(path: string, bytes: Uint8Array): boolean {
+  const extension = path.split(".").pop()?.toLowerCase();
+  if (extension === "pdf") {
+    return new TextDecoder().decode(bytes.slice(0, 5)) === "%PDF-";
+  }
+  if (extension === "png") {
+    return bytes.length >= 8
+      && equalBytes(bytes.slice(0, 8), new Uint8Array([137, 80, 78, 71, 13, 10, 26, 10]));
+  }
+  return (extension === "jpg" || extension === "jpeg")
+    && bytes.length >= 3 && bytes[0] === 255 && bytes[1] === 216 && bytes[2] === 255;
 }
 
 async function requireUser(request: Request) {
@@ -146,6 +174,93 @@ async function dispatch(user: { id: string; authMethods: string[] }, body: Recor
       if (error?.code === "23505") fail("This student is already enrolled.", 409);
       if (error) throw error;
       return { course_id: course.id, student_id: student.id, enrolled: true };
+    }
+    case "create-excuse-request": {
+      await requireRole(user.id, "student");
+      if (!validUuid(body.course_id) || !validDate(body.event_date)
+        || typeof body.event_name !== "string" || body.event_name.trim().length < 2
+        || body.event_name.trim().length > 120
+        || !["college_event", "workshop", "medical", "other"].includes(String(body.reason))
+        || typeof body.details !== "string" || body.details.length > 1000) {
+        fail("Provide a course, valid event date, event name, reason, and optional details (up to 1,000 characters).");
+      }
+      const { data: enrollment, error: enrollmentError } = await admin.from("enrollments")
+        .select("course_id").eq("course_id", body.course_id).eq("student_id", user.id).maybeSingle();
+      if (enrollmentError) throw enrollmentError;
+      if (!enrollment) fail("You can request an excuse only for a course you are enrolled in.", 403);
+      const { data: existingApproval, error: approvalError } = await admin.from("attendance_excuse_requests")
+        .select("id").eq("student_id", user.id).eq("course_id", body.course_id)
+        .eq("event_date", body.event_date).eq("status", "approved").maybeSingle();
+      if (approvalError) throw approvalError;
+      if (existingApproval) fail("An excused absence is already approved for this course and date.", 409);
+
+      const { data, error } = await admin.from("attendance_excuse_requests").insert({
+        student_id: user.id,
+        course_id: body.course_id,
+        event_date: body.event_date,
+        event_name: body.event_name.trim(),
+        reason: body.reason,
+        details: body.details.trim(),
+      }).select("id, course_id, event_date, event_name, reason, details, status, created_at").single();
+      if (error?.code === "23505") fail("A pending request already exists for this course and date.", 409);
+      if (error) throw error;
+      return { request: data };
+    }
+    case "attach-excuse-document": {
+      await requireRole(user.id, "student");
+      if (!validUuid(body.request_id)
+        || !validExcuseDocumentPath(body.attachment_path, user.id, body.request_id)) {
+        fail("The uploaded document path is invalid.");
+      }
+      const { data: request, error: requestError } = await admin.from("attendance_excuse_requests")
+        .select("id, status, attachment_path").eq("id", body.request_id).eq("student_id", user.id).single();
+      if (requestError || !request) fail("Excuse request not found.", 404);
+      if (request.status !== "pending" || request.attachment_path) {
+        fail("A document can be attached only to a pending request without an existing document.", 409);
+      }
+      const { data: file, error: fileError } = await admin.storage.from(EXCUSE_BUCKET)
+        .download(body.attachment_path);
+      if (fileError || !file) fail("Uploaded document not found.", 404);
+      if (file.size > MAX_EXCUSE_DOCUMENT_BYTES
+        || !validExcuseDocumentBytes(body.attachment_path, new Uint8Array(await file.arrayBuffer()))) {
+        fail("Upload a valid PDF, JPEG, or PNG document no larger than 5 MB.");
+      }
+      const { data, error } = await admin.from("attendance_excuse_requests")
+        .update({ attachment_path: body.attachment_path })
+        .eq("id", request.id).eq("student_id", user.id).eq("status", "pending")
+        .is("attachment_path", null)
+        .select("id, attachment_path").maybeSingle();
+      if (error) throw error;
+      if (!data) fail("The request changed while attaching the document. Refresh and try again.", 409);
+      return { request: data };
+    }
+    case "review-excuse-request": {
+      await requireRole(user.id, "teacher");
+      if (!validUuid(body.request_id) || !["approved", "denied"].includes(String(body.decision))
+        || typeof body.review_note !== "string" || body.review_note.length > 500) {
+        fail("Provide a valid request, decision, and optional review note (up to 500 characters).");
+      }
+      const { data: request, error: requestError } = await admin.from("attendance_excuse_requests")
+        .select("id, course_id, status").eq("id", body.request_id).single();
+      if (requestError || !request) fail("Excuse request not found.", 404);
+      if (request.status !== "pending") fail("This request has already been reviewed.", 409);
+      const { data: course, error: courseError } = await admin.from("courses")
+        .select("teacher_id").eq("id", request.course_id).single();
+      if (courseError || !course) fail("Course not found.", 404);
+      if (course.teacher_id !== user.id) fail("Only the course teacher can review this request.", 403);
+
+      const { data, error } = await admin.from("attendance_excuse_requests")
+        .update({
+          status: body.decision,
+          review_note: body.review_note.trim(),
+          reviewed_by: user.id,
+          reviewed_at: new Date().toISOString(),
+        })
+        .eq("id", request.id).eq("status", "pending")
+        .select("id, status, review_note, reviewed_at").maybeSingle();
+      if (error) throw error;
+      if (!data) fail("This request was already reviewed. Refresh and try again.", 409);
+      return { request: data };
     }
     case "start-session": {
       if (!validUuid(body.course_id)) fail("A valid course ID is required.");

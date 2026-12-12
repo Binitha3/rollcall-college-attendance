@@ -1,46 +1,57 @@
 # Rollcall — Testing team prompt
 
-Validate the student/teacher attendance prototype against these behaviors. Report reproducible steps, expected vs. actual results, and severity for any failures.
+Validate the role-based browser workspaces against a staging Supabase project with separate student and teacher accounts. Report reproducible steps, expected vs. actual results, and severity for any failures. Do not use real student records in test fixtures.
 
-## Functional coverage
-- Switch between student and teacher views.
-- Open and close attendance sessions; verify live codes are accepted only while open and refresh every 30 seconds.
-- Verify a previous rolling code is rejected after its 30-second window and a newly displayed code succeeds.
-- Enter a valid code, sign in, and sign out. Confirm totals and subject attendance update only once.
-- Try a wrong code, a code for another subject, and a closed-session code; confirm attendance remains unchanged and clear feedback is shown.
-- Scan class QR codes for different year/branch/section and subject combinations on a supported browser; confirm each selects the matching cohort and subject and checks in with its active code. Test unsupported `BarcodeDetector`, camera denial, and manual fallback.
-- Refresh the page and confirm locally persisted attendance/session state remains intact.
+## Browser authentication and role separation
+- Sign up a student with a display name and student account type; confirm the profile stores that name and has the database-default `student` role after email confirmation.
+- Sign up with teacher account type; confirm it records only a role request and still receives student permissions until an administrator promotes the account.
+- Sign in with the matching account type and verify the greeting uses the user's given name. Sign in with the wrong type and confirm access is rejected and the session is cleared.
+- Sign out and verify the previous user's name and records are cleared.
+- Sign in as a teacher account promoted by an administrator. Confirm only the teacher workspace appears and its courses are scoped to that teacher.
+- Sign in as a different student and verify the first student's courses and attendance are not visible.
+- Verify an account with no courses or attendance sees an empty state, not seeded names, schedules, courses, or totals.
+- Verify profile, data query, signup, and sign-in failures are shown clearly without falling back to fabricated data.
 
-## Attendance calculations
-- Verify attended, missed, and held totals and percentages.
-- Check below, exactly at, and above 75%.
-- For below-target attendance, verify the smallest consecutive-attendance count `n` satisfying `(attended + n) / (held + n) >= 0.75`; show zero needed when already on target.
-- Confirm the dashboard attendance plan reports consecutive classes needed to recover below-target subjects and allowable absences for subjects currently at or above 75%.
-- Confirm the alert count and low-attendance notices update when attendance changes, and the sample timetable includes all current subjects.
-- In both student and teacher views, select different year/branch/section cohorts and subjects available within them. Confirm each QR, code, open/closed status, and check-in belong only to the selected cohort/subject; closing one section's session must not close the same subject in a different section.
-- Confirm the selected teacher QR renders at a large, crisp size with a readable live code on presentation-size and narrow screens.
-- Use the teacher demo tracker to check in sample students, change cohorts and subjects, and verify present counts persist only for that cohort/subject. Confirm the roster is labeled sample/demo data and check-in controls are disabled for closed sessions.
-- Confirm sign-in/out does not inflate class totals on repeated clicks.
-- Confirm each QR encodes the same cohort, subject, and current code shown to the teacher, and the one-check-in-per-cohort/subject session rule survives code rotation.
-- Check the tracker review column for multiple fictional device/repeated-sign-in signals, and verify these are clearly labeled as demo-only suggestions, not detected misconduct.
-- Submit an absence request with a fictional PDF/image, selecting cohort, subject, past/today date, and reason. Confirm the request appears only in that selected class's teacher queue and shows that the file was not uploaded or shared.
-- Approve a request and confirm the selected course's attended total increases once, the requested date is associated with the approval, a duplicate request/approval does not add another credit, and other subjects/cohorts remain unchanged. Decline a separate request and confirm attendance does not change.
-- Verify future dates, unsupported file types, and files over 10 MB are rejected. Confirm no file bytes/name, reason, or pending request is written to `localStorage`; refresh and verify pending requests are cleared while the minimal approved attendance state remains.
+## Local demo workspaces
+- Open the teacher demo and confirm all 44 supplied sample records, summary counts, and class/subject/student filters work.
+- Open the student demo and confirm it shows only the first sample student's own two records.
+- Verify the teacher demo generates a static sample QR and the student demo accepts that code via camera where supported or manual entry. Confirm this does not add attendance or change the supplied CSV.
+- Submit a demo excuse request and supporting-document filename, review it in teacher demo, and verify the student sees the decision. Reload and verify all demo activity is gone.
+- Confirm each demo is visibly read-only, exits back to sign-in cleanly, and its demo interactions do not make Supabase data requests or persist data in browser storage.
 
-## Quality and accessibility
-- Test keyboard-only navigation, visible focus, form labels, status announcements, and readable contrast.
-- Inspect narrow mobile, tablet, and desktop layouts.
-- Confirm camera access is never requested before the user activates scanning and manual entry remains available after camera errors.
+## Student workspace
+- Enroll a student in a test course, add test sessions and attendance using the approved backend flow, and verify totals and per-course percentages match the database.
+- Confirm non-enrolled courses and other students' attendance are not exposed.
+- Confirm the student's Rollcall ID is copied correctly and can be used by a teacher to enroll them.
+- Verify the browser does not submit attendance or claim web check-in is secure. Complete check-in only in the native app with an approved device.
+- Submit an event-related excuse request for an enrolled course, with and without a supporting document. Confirm the request is visible only to the student and that course's teacher.
+- Verify only PDF/JPEG/PNG files up to 5 MB are accepted; reject invalid signatures, oversized files, cross-user paths, and uploads to requests that are not pending.
+- Approve an excuse and verify the student sees the decision, matching un-attended sessions are excluded from the attendance denominator, and no attendance row is created. Confirm declining leaves attendance unchanged.
+- Confirm an unrelated teacher cannot read, sign, or download the attached document.
 
-## Supabase/native backend checks
+## Teacher workspace
+- Create a course and verify it is assigned to the signed-in teacher and appears after refresh.
+- Enroll a student using their Rollcall ID. Verify duplicate or invalid enrollment errors are shown and data refreshes after success.
+- Start and close a class session. Confirm only courses owned by that teacher can be managed.
+- Confirm the displayed QR is generated from the Edge Function payload, refreshes within the 5-second token window, and is readable by the native app.
+- Confirm starting a session reveals the live QR controls and an enrolled student scans it with the approved native app to complete signed check-in.
+- Confirm current session check-in counts reflect actual attendance rows.
+- Review and approve/decline an excuse request and confirm a teacher cannot review requests for another teacher's course.
+- Approve a pending device for an enrolled student. Verify an unrelated teacher cannot approve it.
+- Test accounts with no courses and no pending devices; verify helpful empty states.
+
+## Security and backend
 - Confirm RLS prevents anonymous access and prevents authenticated users from reading session secrets or challenges.
-- Confirm a student cannot start/close a teacher session, enroll another user, approve a device, or check in without enrollment.
+- Confirm a student cannot create/close a teacher session, enroll another user, approve a device, or read another student's attendance.
 - Confirm teacher sessions are restricted to the teacher assigned to that course, and only one session per course can be open.
 - Confirm QR HMAC tokens generated in the current 5-second server slot are accepted, stale/future slots outside the ±1-slot window are rejected, and a closed session rejects check-in.
 - Confirm a valid P-256 device signature and one-time challenge are required; expired/reused challenges and revoked devices are rejected.
 - Confirm concurrent requests cannot create duplicate attendance for a student/session and a closed session cannot accept a racing check-in.
-- Confirm approving a replacement device revokes the old approved device and creates device-change events; repeated enrollment sets the risk flag.
 - Verify platform attestation before representing a key as hardware-backed. Android Key Attestation and Apple App Attest verification are not implemented by the current service.
-- The browser prototype does not exercise the Supabase backend checks. The native client is in `mobile/`; use an Android hardware-backed device or iOS Secure Enclave device after provisioning accounts, roles, courses, and enrollments.
+- The browser dashboard uses Supabase records and teacher Edge Function actions, but secure attendance check-in is tested through the native client.
+
+## Quality and accessibility
+- Test keyboard-only navigation, visible focus, labels, status announcements, and readable contrast.
+- Inspect narrow mobile, tablet, and desktop layouts.
 - Run `npm run typecheck` in `mobile/` and build a native development client. Expo Go cannot load the custom signing module. iOS compilation requires macOS/Xcode or a remote EAS build.
 - Recheck `npm audit` before release. It currently reports 15 high-severity Expo/Metro dependency findings; the suggested automatic fix downgrades Expo and React Native across major versions.

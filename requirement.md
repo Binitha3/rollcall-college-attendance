@@ -1,56 +1,57 @@
 # Rollcall — Product requirements
 
 ## Product goal
-Build a minimal, friendly college attendance app for students and teachers. Students can understand their attendance at a glance and mark class attendance; teachers can manage class attendance sessions.
+Provide a college attendance platform with distinct student and teacher workspaces backed by each signed-in user's Supabase profile and records.
 
 ## Users
-- **Student:** checks attendance by subject, sees attended and missed classes, understands their percentage and how many consecutive classes they need to attend to reach 75%, and signs in/out of a class.
-- **Teacher:** opens or closes a class attendance session and shares its QR/fallback attendance code.
+- **Student:** views their enrolled courses and attendance, shares their Rollcall ID for enrollment, and checks in using the approved native app.
+- **Teacher:** manages their own courses, student enrollments, class sessions, and device approvals.
+- **Administrator:** receives the teacher workspace capabilities allowed by their profile and database policies.
 
 ## Functional requirements
-1. Provide a clear student/teacher role switch.
-2. Student overview shows total classes held, attended, missed, current percentage, and progress toward the 75% target.
-3. Show the same attendance breakdown per subject.
-4. Calculate the minimum consecutive classes to attend to reach 75%. If the student is already at or above 75%, show that they are on track.
-   - The dashboard shows low-attendance alerts and, for each subject, the minimum classes to attend in the next four sessions to maintain 75%; below-target subjects show their consecutive-class recovery goal.
-   - Include a clearly labeled sample weekly timetable and use Artificial Intelligence and Machine Learning in the sample subjects.
-5. Let students select a subject and sign in with a QR scan or a manual fallback code. Keep sign-out available after sign-in.
-6. QR scanning requests camera access only after the student chooses to scan. If scanning is unavailable or permission is denied, explain the issue and leave manual code entry available.
-7. Teachers can select a class by year, branch, and section, then select a subject taught within that class. Show only the selected cohort/subject's live QR, attendance code, and attendance count.
-   - Include a clearly labeled, interactive sample student tracker for the selected cohort and subject. It is a local demo roster, not real student data.
-   - Scope browser-prototype sessions, rotating codes, QR payloads, and demo attendance independently to each cohort/subject pair; students select the same cohort/subject or have both selected by scanning the QR.
-8. Live QR and manual codes rotate every 30 seconds. Expired codes are rejected, and each student can check in only once per class session.
-9. Persist prototype attendance and session changes in the browser so a refresh does not erase them.
-10. Make the interface responsive, keyboard-accessible, and usable without a camera.
-11. Show a teacher-tracker verification column with neutral demo device signals and an in-person-check suggestion where appropriate. Clearly identify these as fictional prompts, not live device-risk detection or proof of proxy attendance.
-12. Let a student submit an excused-absence demo request for a cohort, subject, class date, and reason, with a supporting-document file selection. Let the teacher approve or decline requests for the selected class. Only approval grants one attendance credit for the specified student/course/date; repeated requests must not award duplicate credit.
+1. Determine an authenticated workspace from the user's saved `profiles.role`; never grant access from client-provided role data.
+2. Account creation collects a display name and student/teacher account type. New profiles use the database's default `student` role. A teacher selection is a request only; an administrator verifies and promotes teacher accounts.
+3. Sign-in asks for the account type and rejects a mismatch with the saved profile role. Greet authenticated users by their given name.
+4. Show students only courses they are enrolled in and attendance records belonging to their account.
+5. Calculate attendance totals and percentages from recorded class sessions and the signed-in student's attendance. Show an empty state when records do not exist; do not substitute sample values.
+6. Teachers see only courses and sessions available to them through row-level security. They can create courses, enroll students by Rollcall ID, start or close sessions, and review pending device approvals through the authenticated Edge Function.
+7. Generate teacher QR payloads through the server and refresh them within the token time window. A live QR does not prevent live relaying.
+8. Record attendance only through the native secure check-in workflow, which requires enrollment, OTP verification, an approved device, a signed challenge, and a valid open session.
+9. Let enrolled students submit course/date-based excused-absence requests for college events, workshops, medical reasons, or other approved activities. Teachers may approve or decline only requests for their courses.
+10. Allow an optional private PDF/JPEG/PNG letter or certificate (maximum 5 MB) to be attached to a request. Only its student and course teacher may access it.
+11. Treat approved excuses as excused, not attended: exclude matching sessions without a recorded check-in from the attendance denominator, and never fabricate an attendance row.
+12. Provide separate read-only teacher and student demos using the supplied CSV. Teacher demo supports class, subject, and student filters and shows a static demo QR; student demo scans/enters that sample code and submits in-memory requests. Demo actions and selected filenames never write to Supabase or browser storage.
+13. Clear user-specific UI and data on logout or account change. Never persist fabricated attendance or user records in browser storage.
+14. Keep the interface responsive, keyboard accessible, and explicit about empty, loading, and error states.
 
-## Prototype boundaries
-- Use sample student/course data and browser-local persistence; no real authentication, backend, or cross-device synchronization.
-- A QR code scanned by the app must contain the same current, time-limited attendance code shown by the teacher. Manual code entry is the fallback.
-- Rolling codes make old screenshots expire but cannot prevent someone from relaying a live code; this browser-only demo does not provide secure anti-proxy verification.
-- Do not collect or transmit student data.
-- The absence-request browser mock must not read, upload, or persist document bytes, filenames, or sensitive reason details. The student-selected file remains unavailable to the teacher; use fictional files only. Pending requests exist only in the current page session.
-- Demo approval and verification prompts are not authoritative. A production workflow requires authenticated roles, private document storage, server-side decisions and attendance updates, audit history, and data-retention controls.
+## Platform boundaries
+- The browser dashboard uses Supabase Auth, row-level-secured tables, and the `rollcall` Edge Function. It displays attendance but does not write student attendance records.
+- New accounts are students by default. Teacher account type is a request only; teacher access is granted administratively. Never trust a role value supplied by an untrusted browser form.
+- Course assignment, enrollment, excuse requests, and document access are scoped by database RLS and Edge Function authorization. Sample names and attendance appear only in the clearly labeled demo.
+- Device-bound check-in is supported by the native Expo app in `mobile/`, not by the browser dashboard.
+- The current schema is course-based. Year/branch/section cohorts and event scheduling are not implemented in the Supabase data model.
 
-## Native Supabase attendance service
-- The separate Supabase service uses Auth-backed student, teacher, and admin profiles, course enrollments, class sessions, attendance, and device approval records with Row Level Security.
+## Supabase attendance service
+- Supabase profiles, courses, enrollments, class sessions, attendance, and device approvals are protected by Row Level Security.
 - Teachers open sessions through an authenticated Edge Function. The function creates a server-side session secret and generates HMAC-SHA256 QR tokens in 5-second server-time slots; adjacent slots are accepted to allow network delay.
-- Check-in is accepted only for an enrolled student with an approved device, a valid short-lived challenge signed by its P-256 key, a valid current/adjacent-slot QR token, and an open session. A database uniqueness constraint permits only one attendance record per student per session.
+- Check-in is accepted only for an enrolled student with an approved device, a valid short-lived challenge signed by its P-256 key, a valid current/adjacent-slot QR token, and an open session. A database uniqueness constraint permits one attendance record per student per session.
 - Device enrollment is pending until faculty approval. Approval revokes the student's previous approved device. Repeated device changes are flagged for review.
-- The cross-platform Expo app is in `mobile/`. It requests Android Keystore/Secure Enclave-backed P-256 keys and the web prototype does not call the Supabase service.
-- The current Edge Function validates key possession but does not validate Android Key Attestation or Apple App Attest. Native key generation alone is not a server-enforced proof of hardware backing.
-- The mobile client uses OTP sign-in, live QR scanning, teacher course/session management, faculty device approval, attendance totals, and 75% calculations. Browser-only manual codes/sign-out remain demo behavior and are not implemented in the native backend.
-- Expiring QR codes reduce stale screenshot reuse but do not prevent a live code being relayed. Hardware-backed keys are platform-dependent and are not guaranteed on every device.
+- Event-related excuse requests are stored in `attendance_excuse_requests`; RLS limits reads to the student and course teacher. The Edge Function validates enrollment and course ownership for create/review actions.
+- Supporting documents use a private Storage bucket with per-student/request paths, a 5 MB cap, PDF/JPEG/PNG allowlist, and file-signature checks. No antivirus scan or automated retention/deletion policy is currently implemented.
+- The Edge Function validates key possession but does not validate Android Key Attestation or Apple App Attest. Native key generation alone is not server-enforced proof of hardware backing.
+- Expiring QR codes reduce stale screenshot reuse but do not prevent someone relaying a live code. Hardware-backed keys are platform-dependent and are not guaranteed on every device.
 
 ## Acceptance criteria
-- A student can enter a teacher's active code, sign in, and sign out.
-- Invalid and closed-session codes produce a clear error and do not change attendance.
-- Teacher open/close changes are reflected in the student attendance flow.
-- The overview and per-course metrics update after a successful sign-in.
-- Attendance percent and the 75% consecutive-class calculation are correct at, above, and below the threshold.
-- Low-attendance alerts, the next-four-class attendance plan, and the sample timetable update and render for every sample subject.
-- The teacher can switch cohorts and subjects within each cohort, see only the selected QR/code, and update sample tracker attendance without affecting other cohort/subject counts. A scanned QR selects the matching cohort and subject.
-- The teacher tracker labels illustrative device signals and suggested in-person checks as demo-only; no student is accused based on the sample signals.
-- Students can submit an absence request against the correct cohort, subject, reason, and non-future date. The matching teacher queue can approve or decline it; approval affects attendance only once and only for that cohort/subject/date, while decline leaves attendance unchanged.
-- Selecting a fictional supporting file does not transmit or persist file bytes, its filename, or medical details. The teacher UI explicitly says the file was not uploaded and cannot be reviewed in this mock.
+- Account creation requests a display name and student/teacher type; selecting teacher does not grant teacher permissions. Teacher accounts remain student-scoped until administrative promotion.
+- The sign-in account type must match the saved profile role, and authenticated workspace headings greet users by given name.
+- The separate local demo offers teacher and student experiences based only on the supplied CSV; the teacher can display a static demo QR and the student can scan it (or enter its sample code). Demo check-ins and approvals do not update the CSV or create real attendance.
+- Students can request event-related absence approval for an enrolled course and optionally attach a private supporting document; teachers can approve/decline only for their own courses.
+- An approved excuse is clearly distinguished from actual attendance and does not create an attendance row.
+- A student's workspace shows only their enrolled courses and attendance values from Supabase; a new/unenrolled account sees a helpful empty state, not seeded records.
+- A teacher's workspace shows only accessible courses, session/check-in counts, and pending device approvals. No preset people or attendance figures appear.
+- Course creation, enrollment, session start/close, and device approval report backend errors and refresh from Supabase after success.
+- A teacher's live QR is generated from the Edge Function token payload and refreshes automatically.
+- The teacher can review only their course's excuse requests, and students can see the final decision and teacher note.
+- Supporting documents are private, size/type checked, and downloadable only by the student and course teacher.
+- Logout removes the signed-in user's workspace data from the page. A different signed-in user sees only their own role and records.
+- Web login does not bypass the native device approval and signed check-in requirements.
